@@ -1,0 +1,5 @@
+# 容器运行依赖 (Dockerfile 使用)
+# 本地跑 gas_replay.py 只需 requests; pycryptodome 仅 wxapkg 解包时需要
+requests==2.32.5
+flask==3.1.2
+waitress==3.0.2

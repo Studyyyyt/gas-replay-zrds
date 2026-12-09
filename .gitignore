@@ -1,0 +1,21 @@
+# 系统 / Python
+.DS_Store
+__pycache__/
+*.pyc
+
+# 本地配置 (含 API_TOKEN)
+.env
+
+# 登录凭证与抓包样本 (含 accessToken, 绝不提交)
+captures/*
+!captures/.gitkeep
+
+# 数据库 / 快照 / 存档
+data/*
+!data/.gitkeep
+
+# 镜像导出包 (单独传输或用 GitHub Release)
+*.tar.gz
+
+# 抓包中间产物
+artifacts/

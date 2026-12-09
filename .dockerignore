@@ -1,0 +1,12 @@
+# 镜像里只需要 requirements.txt; 其余不进构建上下文 (省时且避免泄露)
+.git/
+.gitignore
+.env
+data/
+captures/
+*.tar.gz
+__pycache__/
+*.pyc
+.DS_Store
+miniprogram_src/
+artifacts/

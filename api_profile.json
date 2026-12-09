@@ -1,0 +1,206 @@
+{
+  "profile": "zrds-chinar-gas",
+  "captured_at": "2026-12-08",
+  "app": {
+    "appid": "wx2082cbdc25b3b8e6",
+    "name": "中燃在线发布版",
+    "stack": "uni-app(Vue3)+wot-design-uni",
+    "subpackage": "pages-gas-service",
+    "brand": "中国燃气/95007/中燃"
+  },
+  "gateway": {
+    "base": "https://zrds.95007.com",
+    "static": "https://img.95007.com",
+    "method": "POST"
+  },
+  "headers_required": {
+    "platform": "mp-weixin",
+    "userId": "<登录用户ID>",
+    "accessToken": "<登录态32hex, 过期重抓>",
+    "x-mas-app-info": "<微信云托管网关签名, 响应头masinfo回显>",
+    "accessFrom": "yphpaymp"
+  },
+  "server_enforcement_observed": {
+    "date": "2026-12-08",
+    "session_key": "x-mas-app-info (sid); 缺失即 status=2 获取不到用户id",
+    "accessToken": "读接口/checkMasInfo/keyAccount 均不校验; userId头/platform/accessFrom 可省略",
+    "form_signature": "timeStamp 必须存在且13位(不校验新旧); signature 必须存在非空但值不校验(乱填可通过); body 必须含 seed 字段",
+    "variant_D": "真校验签名值+时间戳新鲜度(旧ts->code=400 请校准您的系统时间后重试); checkMasInfo 不校验签名值",
+    "unsigned": "queryLatestMeterInfo.do 只需 icCardCode, 会话头全可省; getMessageCountNoRead 需要 x-mas-app-info",
+    "caveat": "当前服务端行为, 可能随时收紧; 客户端仍按正确算法发送"
+  },
+  "signature": {
+    "variant_A_postWithSign": {
+      "algorithm": "md5(seed + SALT_A + timeStamp)",
+      "salt_A": "yph1234567890",
+      "timeStamp": "Date.now() 毫秒, 追加为表单字段 timeStamp",
+      "seed_priority_explicit_field": "接口层第三参指定, 见 endpoints[].seed",
+      "seed_priority_fallback": ["autoSrvId", "custCode", "compcode", "compCode", "userId", "mobile"],
+      "source": "主包 app-service.js L() 函数 (约9612行)"
+    },
+    "variant_B_yphsh": {
+      "algorithm": "md5('custCode='+custCode + 'yphsh1234567890' + timeStamp)",
+      "param_name": "sign",
+      "usage": "表具充值流程 (主包约9612行 a===1 分支)"
+    },
+    "variant_C_encrypt": {
+      "algorithm": "AES-128-ECB + Pkcs7",
+      "key_ascii": "b840fc02d5240454",
+      "usage": "/wisdom/gasinfo/* 个人敏感数据接口",
+      "source": "主包约9633行"
+    },
+    "variant_D_header_sign": {
+      "algorithm": "md5(encodeURIComponent(JSON.stringify(sortKeys(params))) + x-mas-app-info + timeStamp)",
+      "transport": "params 为 JSON body; timeStamp/signature 放请求头",
+      "salt": "整串 x-mas-app-info (含登录 sid), 非固定盐",
+      "note": "sortKeys 递归按键名排序 (源码 utils/http.js b()); 发送 body 保持原 order",
+      "usage": "/wisdom/keyAccount/*, /wisdom/gasplan/*, /wisdom/auth/*",
+      "verified_sample": "ts=1796716771263, userId=77646655 -> 3dd9b1d69dda13114affb077304fead0"
+    },
+    "unsigned_paths": ["zrmgr_iot/*", "tracking/*", "/user/checkCodeLogin", "/user/codeLogin", "/pay/auth/jscode2session"]
+  },
+  "login_flow": {
+    "source": "uni.login({provider:'weixin', scopes:'auth_base'}) -> code; 主包 getCodeSilentLogin",
+    "steps": [
+      {"path": "/user/checkCodeLogin", "body": {"code": "<微信code>", "types": 1}, "format": "JSON, 无签名", "notes": "data='true'/1 表示账号可登录"},
+      {"path": "/user/codeLogin", "body": {"code": "<微信code>", "types": 1}, "format": "JSON, 无签名", "notes": "status=1; 响应含 data(用户档案: id/mobile/userState/inviteCode/lastLoginIp...), masToken, sid"},
+      {"path": "/pay/auth/jscode2session", "body": "code=<微信code>", "format": "form, 无签名", "notes": "响应 unionid/openId/accessToken(支付auth用)"}
+    ],
+    "session_headers": {"x-mas-app-info": "aaahg10001/<sid>", "accessToken": "<masToken>", "userId": "<data.id>"},
+    "keepalive": "小程序 onLaunch 时 checkToken()(checkMasInfo) 失败则自动重跑 wx.login 静默登录",
+    "rotation": "重新登录轮换 masToken, 旧 token 立即失效 (实测旧token返回 status=2 获取不到用户id)",
+    "local_replay": "不可复现登录: code 由微信客户端签发、一次性、约5分钟有效, 服务端兑换; 只能复用抓到的 masToken 直至失效"
+  },
+  "response_decrypt": {
+    "when": "信封 flag=1 时 data 为 AES 密文",
+    "algorithm": "AES-128-ECB + Pkcs7",
+    "key_ascii": "40AE87E0B3D1E762",
+    "input": "base64",
+    "source": "utils/aes.js decrypt(), 实测解密 getKeyAccountInfo 返回 []"
+  },
+  "endpoints_verified": [
+    {
+      "path": "/crm_controller/user/getBindGasCustList",
+      "seed": "userId",
+      "params": {"userId": "<userId>", "state": 1},
+      "notes": "data[]: custCode,custName,address,orgCode"
+    },
+    {
+      "path": "/crm_controller/user/findCustInfoByCustCodeAndCustName",
+      "seed": "custCode",
+      "params": {"custCode": "<户号>", "custName": "<姓名,URL编码>"},
+      "notes": "data{}: cardNo/newCountMoney/countMoney/awardMoney/oweMoney/qtyBalance/qtyMeterBalance/cardType/modelCode/meterNo/purchTimes"
+    },
+    {
+      "path": "/zrmgr_iot/meterInfo/queryLatestMeterInfo.do",
+      "seed": null,
+      "signed": false,
+      "params": {"icCardCode": "=findCustInfo.data.cardNo"},
+      "notes": "data{}: effeGas(表内余额元或表内气量方,由表类型定), gas(累计), dataTime(上报时间)"
+    },
+    {
+      "path": "/crm_controller/payfee/getPaymentLogForHsh",
+      "seed": "custCode",
+      "params": {"startTime": "YYYYMMDD", "endTime": "YYYYMMDD", "custCode": "<户号>"},
+      "notes": "data[]: paymentno,amount,paydesc,salesdeptname,recordmonth"
+    },
+    {
+      "path": "/wisdom/keyAccount/getKeyAccountInfo",
+      "seed": "variant_D_header_sign",
+      "params": {"userId": "<userId>", "openId": "<微信openId>"},
+      "notes": "大账户/亲情账户绑定列表; flag=1 加密 data; 本账号实测返回空数组"
+    },
+    {
+      "path": "/crm_controller/user/getGasConsumption",
+      "seed": "custCode",
+      "format": "JSON body (signature/timeStamp 在 body 内)",
+      "params": {"custCode": "<户号>", "custName": "<姓名>", "startTime": "YYYYMM", "endTime": "YYYYMM"},
+      "notes": "data.gasConsumptionList[][]: thisYmd/thisRead/thisReadGq(本期用气)/lastMrNum/remainGas/amtYm"
+    },
+    {
+      "path": "/crm_controller/iccz/getUserPriceInfoForHsh",
+      "seed": "custCode",
+      "params": {"custCode": "<户号>"},
+      "notes": "阶梯价 data[]: gasPrice/fromCal/endCal/zoneid (例: 2.86元 0-1480方)"
+    },
+    {
+      "path": "/controller/iccz/getCustBuyGasTierListByAmount.do",
+      "seed": "custCode",
+      "params": {"custCode": "<户号>", "amount": 100, "cardNo": "<cardNo>", "envir": ""},
+      "notes": "gasQtyUsed=当年阶梯累计方数; avgGasPrice; lstTieredPricingInfo; acctBal"
+    },
+    {
+      "path": "/crm_controller/wechatPublishInfo/getMessageList",
+      "seed": "userId",
+      "format": "JSON body, 无签名",
+      "params": {"userId": "<userId>"},
+      "notes": "站内消息 title/content/msgType/createTime"
+    },
+    {
+      "path": "/crm_controller/wechatPublishInfo/getWechatPublishInfoListByOrgCode",
+      "seed": "userId",
+      "params": {"orgCodes": "<orgCode>"},
+      "notes": "公众号文章 title/contentUrl/sentTime/groupName"
+    }
+  ],
+  "endpoints_discovered_untested": [
+    {"path": "/crm_controller/user/findCustCodeInfoByMeter", "seed": "meterNo"},
+    {"path": "/crm_controller/user/getGasConsumption", "seed": "custCode"},
+    {"path": "/crm_controller/user/getMeterInfo", "seed": "custCode"},
+    {"path": "/crm_controller/user/customerVolumedSelf", "seed": "custCode"},
+    {"path": "/controller/payfee/getUnionpayLogForMp.do", "seed": "payOrderNO"},
+    {"path": "/controller/iccz/getCustBuyGasTierListByAmount.do", "seed": null},
+    {"path": "/controller/iccz/getCustBuyGasTierListForMp.do", "seed": null},
+    {"path": "/controller/payfee/getGasPriceLevelFeeForMgr.do", "seed": "custcode"},
+    {"path": "/controller/user/getPushState.do", "seed": "custCode"},
+    {"path": "/crm_controller/iccz/getUserPriceInfoForHsh", "seed": null},
+    {"path": "/crm_controller/payfee/isEntrustForHsh", "seed": "custCode"},
+    {"path": "/zrmgr_iot/meterTask/queryMeterTaskForApp.do", "seed": null, "signed": false}
+  ],
+  "endpoints_payment_FORBIDDEN_to_replay": [
+    "crm_controller/payfee/wxGasPayForMp",
+    "crm_controller/payfee/wxYwPayForMp",
+    "crm_controller/payfee/getPayMentWxlpTNForMp",
+    "controller/payfee/getPayMentWXTNForMp.do",
+    "controller/payfee/getPayMentWXScanForMp.do",
+    "crm_controller/payfee/getPayMentWxlpForMp"
+  ],
+  "endpoints_encrypted_variant_C": [
+    "/wisdom/gasinfo/getCustMobileInfo",
+    "/wisdom/gasinfo/handleMobile",
+    "/wisdom/gasinfo/handleMobileForAli",
+    "/wisdom/gasinfo/queryAddress"
+  ],
+  "response_envelope": {"status": "\"1\"=成功", "message": "文本", "data": "数组或对象"},
+  "balance_fields": {
+    "账户余额": "newCountMoney (空时 countMoney+awardMoney-oweMoney), 模板源码 pages-gas-service/app-service.js:2996",
+    "表内余额": "queryLatestMeterInfo.data.effeGas, 单位由表类型(cardType/modelCode)决定: 金额型=元, 气量型=方",
+    "icCardCode": "findCustInfo.data.cardNo"
+  },
+  "wxapkg_decryption": {
+    "magic": "V1MMWX",
+    "key_derivation": "PBKDF2-HMAC-SHA1(password=appid, salt='saltiest', 1000iter, 32B)",
+    "iv": "the iv: 16 bytes",
+    "layout": "AES-256-CBC解raw[6:1030]取前1023B + 余量XOR单字节K",
+    "xor_key_this_appid": "0x65 (工具自动暴力推导)",
+    "raw_format": "首字节0xBE, 索引表起始于0x12, 条目=u32 nameLen+name+u32 off+u32 size, 贪婪扫描解析",
+    "package_dir": "~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/users/<hash>/applet/packages/<appid>/<version>/",
+    "tools": ["tools/wxapkg_decrypt.py", "tools/wxapkg_unpack.py"]
+  },
+  "capture_method": {
+    "primary": "WMPF_PROTOCOL_DEBUG=1 node src/index.js (WMPFDebugger) -> 日志grep \"payload: '{\\\"method\\\":\\\"Network.\"",
+    "extractor": "extract_network_events.py",
+    "limitations": [
+      "CDP evaluate 落渲染层, AppService worker 不可达 (协议无 session 路由)",
+      "requestId 跨连接复用, 关联按 requestTime",
+      "response body 默认不落盘, 需 DevTools 触发 Network.getResponseBody"
+    ],
+    "devtools_url": "devtools://devtools/bundled/inspector.html?ws=127.0.0.1:62000"
+  },
+  "noise_domains": [
+    "report-online.sh.wxgateway.com", "umini.shujupie.com", "ulogs.umeng.com",
+    "pslog.umeng.com", "ucc.umeng.com", "sdkupload.bonree.com",
+    "ap-shanghai.cls.tencentcs.com", "servicewechat.com", "sh.servicewechat.com",
+    "dcloud.net.cn", "api.bspapp.com", "at.alicdn.com", "restapi.amap.com"
+  ]
+}
