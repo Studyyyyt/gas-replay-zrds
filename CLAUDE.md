@@ -15,7 +15,7 @@ pip3 install requests pycryptodome   # pycryptodome 仅 wxapkg 解包时需要
 
 python3 gas_replay.py                # 默认流程: 绑定户列表 → 第一个户的账户余额 + 表内余额
 python3 gas_replay.py --json         # 全量快照 (余额/表计/阶梯/用气/缴费/公告/派生分析)
-python3 gas_replay.py --json --save data/snapshots   # 按时间归档快照
+python3 gas_replay.py --json --save data/archive   # 按时间归档为 <户号>.json
 python3 gas_replay.py --all-accounts --json          # 所有绑定户
 python3 gas_replay.py --sample                       # 每日采样, 写 data/daily_samples.db
 ```
@@ -110,9 +110,9 @@ WMPFDebugger 协议日志 → `extract_network_events.py` 提取并关联 → `c
 
 单容器：调度线程 + Waitress 只读 API。镜像（`python:3.12-slim` + `requests/flask/waitress`）不 COPY 业务代码，运行全靠 bind mount；Docker 文件（Dockerfile / docker-compose.yml / requirements.txt / app.py / `.env.example` / `.dockerignore`）都在仓库根目录：
 
-- `./:/app:ro` — 仓库代码；`./data:/data` — 读写（DB + archive + snapshots）；`./captures:/session:ro` — **必须是目录挂载**。`refresh_session.py` 用 rename 原子替换 session.json（inode 变化），挂单文件会永远读到旧 token
-- `app.py`：主线程用 subprocess 调 `gas_replay.py`。每天按 `SAMPLE_TIMES`（逗号分隔 HH:MM，默认 08:20）逐点触发 `--all-accounts --sample --save <archive>/<日期>/<HHMM>`，一次抓取同时落盘完整快照 + 更新每日表（`last_sample_slot` 防同日重复；失败 10 分钟节流重试；启动补采已到点未采的槽）；每天 `SNAPSHOT_TIME` 后一次 `--save` 到 `/data/snapshots` 供 API 读取（`last_snapshot_date` 防重复）；启动无快照时补一次。心跳最多 5 分钟落盘一次。后台线程 Waitress(8 threads)。改 `gas_replay.py` 下一轮子进程生效，改 `app.py` 需 `docker compose restart`，改依赖才 rebuild
-- API 契约：`/healthz` 无鉴权；其余 `/api/v1/{accounts,daily,snapshots/latest,summary}` 需要 `Authorization: Bearer $API_TOKEN`，token 为空时全部 503。全部 GET，只读红线
+- `./:/app:ro` — 仓库代码；`./data:/data` — 读写（DB + archive）；`./captures:/session:ro` — **必须是目录挂载**。`refresh_session.py` 用 rename 原子替换 session.json（inode 变化），挂单文件会永远读到旧 token
+- `app.py`：主线程用 subprocess 调 `gas_replay.py`。每天按 `SAMPLE_TIMES`（逗号分隔 HH:MM，默认 08:20）逐点触发 `--all-accounts --sample --save <archive>/<日期>/<HHMM>`，一次抓取同时落盘完整快照（`<户号>.json`）+ 更新每日表（`last_sample_slot` 防同日重复；失败 10 分钟节流重试；启动补采已到点未采的槽）。API 读 archive 里每户最新一份，不再有独立的每日快照任务；另有 `POST /api/v1/sample` 供面板手动重抓（10 秒节流 + 单任务锁）。若本次表计接口没返回读数/余额，会用上一份完整存档的 `meter` 块补齐，避免面板被清空。心跳最多 5 分钟落盘一次。后台线程 Waitress(8 threads)。改 `gas_replay.py` 下一轮子进程生效，改 `app.py` 需 `docker compose restart`，改依赖才 rebuild
+- API 契约：`/healthz` 无鉴权；其余 `/api/v1/{accounts,daily,snapshots/latest,summary}` 需要 `Authorization: Bearer $API_TOKEN`，token 为空时全部 503。只读 GET；另有 `POST /api/v1/sample` 手动触发一次采样（同样 Bearer，10 秒节流，同一时间只允许一个抓取任务），仍然没有下单/支付端点
 - 数据层：`daily_samples` 复合主键 `(date, cust_code)`，旧库首次写入时自动迁移；写连接 WAL + busy_timeout，API 读连接 `PRAGMA query_only=ON`；快照 tmp→600→`os.replace` 原子落盘
 - `app.py` 保持 Python 3.9 语法兼容（不用 `X | None`、match），方便本机直接跑
 - 上 GitHub：`captures/`（含凭证）、`data/`、`.env`、`*.tar.gz` 已在 `.gitignore`；`gas_replay.py` 不再内置真实凭证（`_FALLBACK_SESSION` 为空占位）

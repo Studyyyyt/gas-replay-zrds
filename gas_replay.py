@@ -968,9 +968,9 @@ def _sample_record_from_snapshot(snap: dict) -> dict:
 def _save_snapshot(snap: dict, directory: str) -> Path:
     out_dir = Path(directory).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
-    cust = (snap.get("account") or {}).get("cust_code") or "unknown"
-    stamp = datetime.now(TZ).strftime("%Y%m%dT%H%M%S")
-    path = out_dir / f"snapshot_{cust}_{stamp}.json"
+    cust = str((snap.get("account") or {}).get("cust_code") or "unknown")
+    cust = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in cust) or "unknown"
+    path = out_dir / f"{cust}.json"
     tmp = out_dir / f".{path.name}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as fh:

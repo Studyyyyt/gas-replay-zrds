@@ -108,7 +108,7 @@ gas_replay.py / 采集器 ──→ captures/session.json（凭证） ──→ 
 
 - `GET /api/v1/summary?cust_code=...` — §6 的扁平化指标（余额/表计/阶梯/用气/缴费/昨日/7 日均值）
 - `GET /api/v1/daily?cust_code=...&days=90` — 每日采样历史（`daily[]`、`yesterday_usage_m3` 等）
-- `GET /api/v1/snapshots/latest?cust_code=...` — 最新完整快照 JSON
+- `GET /api/v1/snapshots/latest?cust_code=...` — 最新完整存档 JSON
 - `GET /healthz` — 无需鉴权，探活
 
 容器部署时，每个采样点（`.env` 的 `SAMPLE_TIMES`，可多个）还会把完整快照按

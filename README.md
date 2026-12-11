@@ -66,7 +66,7 @@ log = get_payment_log("5121542940", "20260101", "20261208")  # 缴费记录
 python3 gas_replay.py --json                          # 第一个户的完整快照
 python3 gas_replay.py --account 5121542940 --json     # 指定户
 python3 gas_replay.py --all-accounts --json           # 所有绑定户
-python3 gas_replay.py --json --save data/snapshots    # 按时间归档
+python3 gas_replay.py --json --save data/archive      # 归档为 <户号>.json
 ```
 
 快照包含余额、表计、阶梯、月度/逐次抄表用气、缴费、消息公告和派生分析指标，结构见 `DATA_COVERAGE.md`。
@@ -180,13 +180,13 @@ curl http://NAS_IP:8787/healthz
 curl -H "Authorization: Bearer $API_TOKEN" "http://NAS_IP:8787/api/v1/summary?cust_code=5121542940"
 ```
 
-- 挂载：`./:/app:ro`（代码）、`./data:/data`（DB+存档+快照，读写）、`./captures:/session:ro`
+- 挂载：`./:/app:ro`（代码）、`./data:/data`（DB+存档，读写）、`./captures:/session:ro`
   （**目录挂载**——`refresh_session.py` 原子替换 session.json，单文件挂载会永远读到旧 token）
 - 采样点：`.env` 的 `SAMPLE_TIMES`（逗号分隔，如 `08:20,20:20`），每个点抓完整快照存
-  `data/archive/<日期>/<HHMM>/`；每天 08:10 另存一份给 API 用（`data/snapshots/`）
-- API（Bearer Token，全部只读 GET，无下单/支付端点）：
+  `data/archive/<日期>/<HHMM>/<户号>.json`，同时更新每日表；API 直接读最新存档
+- API（Bearer Token，只读 GET；另有 `POST /api/v1/sample` 手动触发一次采样，无下单/支付端点）：
   `/healthz`、`/api/v1/accounts`、`/api/v1/daily?cust_code=..&days=90`、
-  `/api/v1/snapshots/latest?cust_code=..`、`/api/v1/summary?cust_code=..`
+  `/api/v1/snapshots/latest?cust_code=..`、`/api/v1/summary?cust_code=..`、`POST /api/v1/sample`
 - 更新：`git pull` 后 `gas_replay.py` 下一轮生效；`app.py`/`.env` 改动 `docker compose up -d`；
   依赖变化 `docker compose up -d --build`
 - session 更新：覆盖 NAS 上的 `captures/session.json` 即可，无需重启

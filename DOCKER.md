@@ -14,7 +14,7 @@ Waitress 后台线程提供只读 HTTP API。镜像内只有 Python + 依赖，*
 ├── app.py / gas_replay.py ...   # 业务代码 + 容器入口
 ├── Dockerfile / docker-compose.yml / requirements.txt
 ├── captures/                    # 必须包含 session.json (目录只读挂载; 不进 git)
-└── data/                        # 持久化: daily_samples.db + archive/ + snapshots/ (不进 git)
+└── data/                        # 持久化: daily_samples.db + archive/ (不进 git)
 ```
 
 compose 用的是 `./` 相对路径，在仓库根目录操作，别把文件拆开。
@@ -34,9 +34,8 @@ docker compose logs -f --tail=50
 
 > `captures/session.json` 不在仓库里，需按 GUIDE 的方法生成后单独传到 NAS。
 
-启动时若今天已有到点的采样点且还没采过，会立即补采一次；若 `data/snapshots/` 为空会补一次完整快照。
-之后每天在每个 `SAMPLE_TIMES` 时间点抓取一次（完整快照存 `data/archive/<日期>/<HHMM>/`，同时更新每日表），
-每天 `SNAPSHOT_TIME`（默认 08:10）后生成一次 API 用的最新快照。
+启动时若今天已有到点的采样点且还没采过，会立即补采一次。
+之后每天在每个 `SAMPLE_TIMES` 时间点抓取一次（完整快照存 `data/archive/<日期>/<HHMM>/<户号>.json`，同时更新每日表），API 直接读最新存档。若某次表计接口没返回读数/余额，会用上一份完整存档的 `meter` 块补齐，避免面板变空。
 
 ## 环境变量（.env）
 
@@ -45,8 +44,7 @@ docker compose logs -f --tail=50
 | `TZ` | Asia/Shanghai | 容器时区 |
 | `API_PORT` | 8787 | 宿主与容器端口 |
 | `API_TOKEN` | (空) | Bearer 鉴权；**为空时 `/api/*` 全部 503**（health 仍可用） |
-| `SAMPLE_TIMES` | 08:20 | 每天固定采样点，逗号分隔（如 `08:20,20:20`）。每个点抓完整快照存 `data/archive/<日期>/<HHMM>/` 并更新每日表；**建议至少一个取 08:00 之后**，否则昨日用量算不出来 |
-| `SNAPSHOT_TIME` | 08:10 | 每日 API 用完整快照时间 (HH:MM)，一天一次 |
+| `SAMPLE_TIMES` | 08:20 | 每天固定采样点，逗号分隔（如 `08:20,20:20`）。每个点抓完整快照存 `data/archive/<日期>/<HHMM>/<户号>.json` 并更新每日表；**建议至少一个取 08:00 之后**，否则昨日用量算不出来 |
 | `HISTORY_MONTHS` | 12 | 快照的用气历史窗口（月） |
 
 改完 `.env` 需 `docker compose up -d` 重建容器才生效（`restart` 不会应用新环境变量）；
@@ -59,10 +57,11 @@ docker compose logs -f --tail=50
 | Method | Path | Params | 返回 |
 |---|---|---|---|
 | GET | `/healthz` | — | `status/time/db/snapshots/heartbeat_age_s/session_present` |
-| GET | `/api/v1/accounts` | — | 账户列表（DB + 快照合并） |
+| GET | `/api/v1/accounts` | — | 账户列表（DB + 存档合并） |
 | GET | `/api/v1/daily` | `cust_code` 必填, `days` 1..3650 (默认 90) | 每日采样: `daily[]`、`yesterday_usage_m3`、`yesterday_usage_confidence`、`avg_daily_usage_7d_m3` |
-| GET | `/api/v1/snapshots/latest` | `cust_code` 必填 | 最新快照 JSON 原文（`X-Snapshot-File` 头给出文件名） |
+| GET | `/api/v1/snapshots/latest` | `cust_code` 必填 | 最新存档 JSON 原文（`X-Snapshot-File` 头给出相对路径） |
 | GET | `/api/v1/summary` | `cust_code` 必填 | 扁平化集成字段（见下） |
+| POST | `/api/v1/sample` | — | 手动触发一次采样（Bearer；10 秒节流；成功 `{ok,slot,output}`，失败 502，忙 409） |
 
 错误码：`400 invalid_cust_code/invalid_days`、`401 unauthorized`、
 `404 account_not_found/snapshot_not_found`、`503 api_token_not_configured`。
@@ -111,8 +110,7 @@ GitHub 流程：本地 push 后，群晖上 `git pull`，再按下面处理：
 ## 数据与备份
 
 - `data/daily_samples.db`：每日采样表（复合主键 `date+cust_code`，每天每户一行；WAL 模式，API 并发读不阻塞）
-- `data/archive/<日期>/<HHMM>/snapshot_<户号>_<时间戳>.json`：每个采样点的完整快照存档（原子写 + 600 权限）
-- `data/snapshots/snapshot_<户号>_<时间戳>.json`：API 用的最新每日快照（每天一次）
+- `data/archive/<日期>/<HHMM>/<户号>.json`：每个采样点的完整快照存档（原子写 + 600 权限，API 读每户最新一份）
 - `data/.state/`：心跳、当天已采过的采样点标记、当天快照标记（删掉标记会触发重采/重拍）
 - 备份：停容器后打包 `data/` 即可；或热备 `sqlite3 data/daily_samples.db ".backup /tmp/copy.db"`
 - 存档/快照不自动清理，按平时用量自行保留或压缩（单份约 20KB）

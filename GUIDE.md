@@ -17,9 +17,8 @@
 
 | 功能 | 说明 | 结果在哪里看 |
 |---|---|---|
-| 定时采样 | 每天在 `SAMPLE_TIMES`（可多个，如 `08:20,20:20`）各抓一次完整快照，按时间存档并更新每日表 | `data/archive/<日期>/<HHMM>/` + `data/daily_samples.db` |
-| 每日快照 | 每天 `SNAPSHOT_TIME`（默认 08:10）后生成一次 API 用的完整快照，一天一次 | `data/snapshots/*.json` |
-| 启动补采 | 启动时若今天已有到点的采样点且未采过，立即补采一次；没有快照时自动补一份 | 日志 + 数据目录 |
+| 定时采样 | 每天在 `SAMPLE_TIMES`（可多个，如 `08:20,20:20`）各抓一次完整快照，按时间存档并更新每日表 | `data/archive/<日期>/<HHMM>/<户号>.json` + `data/daily_samples.db` |
+| 启动补采 | 启动时若今天已有到点的采样点且未采过，立即补采一次 | 日志 + 数据目录 |
 | 只读 API | 5 个 GET 接口，JSON 输出，Bearer Token 鉴权 | 浏览器/curl 直接访问 |
 | 多账户 | 一个账号下绑定的多个户，数据分开存放、分开查询 | `/api/v1/accounts` |
 | 凭证热更新 | 换 `session.json` 不需要重启容器，下一轮采样自动生效 | — |
@@ -50,9 +49,8 @@
 容器启动后：
 
 ```
-每天 08:20 / 20:20:  抓完整快照 → data/archive/<日期>/<HHMM>/ + data/daily_samples.db
-每天 08:10:          抓完整快照 → data/snapshots/       (给 API 用的最新一份)
-任意时刻:            GET /api/v1/...                     → 从数据库和快照读数据返回 JSON
+每天 08:20 / 20:20:  抓完整快照 → data/archive/<日期>/<HHMM>/<户号>.json + data/daily_samples.db
+任意时刻:            GET /api/v1/...                     → 从数据库和最新存档读数据返回 JSON
 ```
 
 ---
@@ -237,9 +235,9 @@ docker compose logs --tail=30
 
 ```
 API 启动: 0.0.0.0:8787 (token 已配置)
-调度启动: 每日采样点=08:20 快照时间=08:10 存档目录=/data/archive
+调度启动: 每日采样点=08:20 存档目录=/data/archive
 [sample] [kept] 2026-12-09 reading=1537.53 m3 ...
-[+] 快照已保存: /data/archive/2026-12-09/0820/snapshot_5121542940_....json
+[+] 快照已保存: /data/archive/2026-12-09/0820/5121542940.json
 ```
 
 > 如果启动时还没到当天第一个采样点（默认 08:20），`[sample]` 这行暂时不会出现，属正常；
@@ -277,7 +275,7 @@ curl http://群晖IP:8787/healthz
 - [ ] `docker compose logs` 里有 `[kept]` 或 `[inserted]` 采样记录，且接口返回 `[200]`
       （若启动时尚未到当天第一个采样点，等到了会自动出现）
 - [ ] 用带 token 的请求能拉到账户列表（见第 7 节第一个示例）
-- [ ] 群晖 `data/` 目录里出现 `daily_samples.db`；第一次采样后 `data/archive/<日期>/<HHMM>/` 里有快照；`data/snapshots/` 有每日快照
+- [ ] 群晖 `data/` 目录里出现 `daily_samples.db`；第一次采样后 `data/archive/<日期>/<HHMM>/<户号>.json` 出现
 
 ---
 
@@ -300,8 +298,11 @@ Authorization: Bearer <你的 API_TOKEN>
 | GET | `/healthz` | — | 探活（无需 token） |
 | GET | `/api/v1/accounts` | — | 账户列表（户号、姓名、地址） |
 | GET | `/api/v1/daily` | `cust_code`（必填）, `days`（1-3650，默认 90） | 每日采样历史 |
-| GET | `/api/v1/snapshots/latest` | `cust_code`（必填） | 最新完整快照（原始 JSON） |
+| GET | `/api/v1/snapshots/latest` | `cust_code`（必填） | 最新完整存档（原始 JSON） |
 | GET | `/api/v1/summary` | `cust_code`（必填） | 扁平化指标（最常用） |
+| POST | `/api/v1/sample` | — | 手动触发一次采样（Bearer；10 秒节流；失败返回 502 和输出） |
+
+> `POST /api/v1/sample` 用于更新会话后立即重抓；成功后 `data/archive/<日期>/<当前HHMM>/` 下会写入新的 `<户号>.json`，并更新每日表。
 
 `cust_code` 就是户号。不知道户号？先查账户列表。
 
@@ -324,7 +325,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://NAS_IP:8787/api/v1/accounts"
       "org_code": "204747",
       "latest_sample_date": "2026-12-09",
       "latest_snapshot_at": "2026-12-09T15:56:10+08:00",
-      "snapshot_file": "snapshot_5121542940_20261209T155613.json"
+      "snapshot_file": "2026-12-09/0820/5121542940.json"
     }
   ]
 }
@@ -358,7 +359,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `payment_last_cny` / `payment_last_at` | 最近一笔缴费金额 / 时间 |
 | `payment_month_cny` | 当月缴费合计（元） |
 | `low_balance` | 余额/欠费/表内余量任一触底为 `true` |
-| `snapshot_generated_at` | 快照生成时间 |
+| `snapshot_generated_at` | 存档生成时间（本次抓取时间） |
 
 **3）看每日采样历史**
 
@@ -387,7 +388,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 | 400 | `invalid_days` | `days` 不是 1–3650 的整数 |
 | 401 | `unauthorized` | 没带 token 或 token 不对 |
 | 404 | `account_not_found` | 这个户号在数据库和快照里都不存在 |
-| 404 | `snapshot_not_found` | 该户还没有快照（等第一次快照生成） |
+| 404 | `snapshot_not_found` | 该户还没有存档（等第一次采样） |
 | 503 | `api_token_not_configured` | `.env` 里 `API_TOKEN` 为空 |
 
 ---
@@ -414,10 +415,11 @@ docker compose exec gas-zrds python3 /app/gas_replay.py --all-accounts --sample
 SAMPLE_TIMES=08:20,20:20
 ```
 
-- 每个时间点抓一次**完整快照**，按时间存档到 `data/archive/<日期>/<HHMM>/`，同时更新每日表
+- 每个时间点抓一次**完整快照**，按时间存档到 `data/archive/<日期>/<HHMM>/<户号>.json`，同时更新每日表
 - 建议至少有一个点取 **08:00 之后**（如 08:20）。8 点前的读数算"过早值"，不计入昨日用量
 - 启动容器时，若今天已有到点的时间点且还没采过，会立即补采一次；同一天同一点不会重复
 - 某个时间点采样失败（断网、token 过期）会每 10 分钟自动重试，直到成功
+- 若某次表计接口没返回读数/余额，会用上一份完整存档的 `meter` 块补齐，避免面板被清空（读数时间仍保留原值）
 - 留空则默认 `08:20`
 
 改完重建容器让新环境变量生效（数据都在挂载目录里，不会丢）：
@@ -431,10 +433,8 @@ docker compose logs --tail=5 | grep 调度启动   # 确认时间点
 日志示例：
 
 ```
-调度启动: 每日采样点=08:20,20:20 快照时间=08:10 存档目录=/data/archive
+调度启动: 每日采样点=08:20,20:20 存档目录=/data/archive
 ```
-
-`SNAPSHOT_TIME`（默认 08:10）是另一个每天一次的完整快照，专门给 API 读，一般不用动。
 
 注意：`docker compose restart` 只是重启旧容器，**不会应用新的环境变量**，必须
 `docker compose up -d`（compose 检测到配置变化会自动重建容器）。
@@ -484,9 +484,8 @@ docker compose start
 `data/` 里有：
 
 - `daily_samples.db`：每日采样数据库（每户每天一行）
-- `archive/<日期>/<HHMM>/`：每个采样点的完整快照存档，文件名 `snapshot_户号_时间戳.json`
-- `snapshots/`：API 用的最新每日快照
-- `.state/`：心跳、今天已采过的采样点标记、今天是否已拍快照的标记（删掉标记会触发重采/重拍）
+- `archive/<日期>/<HHMM>/<户号>.json`：每个采样点的完整快照存档，API 读每户最新一份
+- `.state/`：心跳、今天已采过的采样点标记（删掉标记会触发重采）
 
 存档和快照目前不会自动清理，单份约 20KB，按需保留或压缩。
 

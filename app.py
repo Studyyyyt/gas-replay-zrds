@@ -34,19 +34,19 @@ TZ = timezone(timedelta(hours=8))
 GAS_SCRIPT = _REPO_ROOT / "gas_replay.py"
 
 DATA_DIR = Path(os.environ.get("ZRDS_DATA_DIR", str(_REPO_ROOT / "data"))).expanduser()
-SNAPSHOT_DIR = Path(os.environ.get("ZRDS_SNAPSHOT_DIR", str(DATA_DIR / "snapshots"))).expanduser()
 ARCHIVE_DIR = Path(os.environ.get("ZRDS_ARCHIVE_DIR", str(DATA_DIR / "archive"))).expanduser()
 DB_PATH = DATA_DIR / "daily_samples.db"
 STATE_DIR = DATA_DIR / ".state"
 HEARTBEAT_FILE = STATE_DIR / "heartbeat"
-SNAPSHOT_MARKER = STATE_DIR / "last_snapshot_date"
 SAMPLE_MARKER = STATE_DIR / "last_sample_slot"
 TICK_SECONDS = 30           # 定时检查粒度 (CPU 开销可忽略)
 RETRY_SECONDS = 600         # 失败后至少隔 10 分钟再试, 避免反复打接口
 HEARTBEAT_MIN_SECONDS = 300 # 心跳最多每 5 分钟落一次盘, 避免频繁唤醒 NAS 硬盘
 
 CUST_RE = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
-SNAP_RE = re.compile(r"^snapshot_([0-9A-Za-z_-]{1,32})_(\d{8}T\d{6})\.json$")
+DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SLOT_DIR_RE = re.compile(r"^\d{4}$")
+ARCHIVE_RE = re.compile(r"^([0-9A-Za-z_-]{1,32})\.json$")
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -73,9 +73,6 @@ def _parse_times(raw: str) -> list:
 
 API_PORT = _env_int("API_PORT", 8787, minimum=1)
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
-SNAPSHOT_TIME = os.environ.get("SNAPSHOT_TIME", "08:10").strip()
-if not TIME_RE.match(SNAPSHOT_TIME):
-    SNAPSHOT_TIME = "08:10"
 SAMPLE_TIMES = _parse_times(os.environ.get("SAMPLE_TIMES", "") or "08:20") or ["08:20"]
 HISTORY_MONTHS = _env_int("HISTORY_MONTHS", 12, minimum=1)
 
@@ -139,13 +136,77 @@ def _run_sample(slot_dir: Path) -> bool:
     ], "sample")
 
 
-def _run_snapshot() -> bool:
-    SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
-    return _run_gas(
-        ["--all-accounts", "--save", str(SNAPSHOT_DIR),
-         "--history-months", str(HISTORY_MONTHS)],
-        "snapshot",
-    )
+def _run_manual_sample(slot_dir: Path):
+    """面板手动重抓: 与定时采样同一条命令, 返回 (ok, 最后几行输出)。"""
+    cmd = [
+        sys.executable, str(GAS_SCRIPT), "--all-accounts", "--sample",
+        "--save", str(slot_dir), "--history-months", str(HISTORY_MONTHS),
+    ]
+    _log(f"[manual] {' '.join(cmd)}")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return False, ["超时 (600s)"]
+    except OSError as exc:
+        return False, [f"启动失败: {exc}"]
+    lines = (proc.stdout or "").strip().splitlines()[-20:] + (proc.stderr or "").strip().splitlines()[-40:]
+    for line in lines:
+        _log(f"[manual] {line}")
+    if proc.returncode != 0:
+        _log(f"[manual] exit={proc.returncode}")
+    return proc.returncode == 0, lines[-20:]
+
+
+def _merge_meter_from_previous(slot_dir: Path) -> None:
+    """本次抓取若表计接口没返回数据, 用上一份最新存档的 meter 块补齐, 避免面板被清空。"""
+    try:
+        new_files = sorted(slot_dir.glob("*.json"))
+    except OSError:
+        return
+    for new_path in new_files:
+        m = ARCHIVE_RE.match(new_path.name)
+        if not m:
+            continue
+        cust = m.group(1)
+        try:
+            new = json.loads(new_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        meter = new.get("meter") or {}
+        if meter.get("reading_m3") is not None or meter.get("remaining_meter_value") is not None:
+            continue
+        prev_path = None
+        prev_meter = {}
+        for path, date_str, slot_str, code in _archive_files():
+            if code != cust:
+                continue
+            if (date_str, slot_str) >= (slot_dir.parent.name, slot_dir.name):
+                continue
+            try:
+                candidate = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            candidate_meter = candidate.get("meter") or {}
+            if candidate_meter.get("reading_m3") is None and candidate_meter.get("remaining_meter_value") is None:
+                continue
+            prev_path = path
+            prev_meter = candidate_meter
+        if not prev_path:
+            continue
+        changed = False
+        for key, value in prev_meter.items():
+            if meter.get(key) in (None, "") and value not in (None, ""):
+                meter[key] = value
+                changed = True
+        if not changed:
+            continue
+        new["meter"] = meter
+        _write_atomic(new_path, json.dumps(new, ensure_ascii=False, indent=2))
+        try:
+            os.chmod(new_path, 0o600)
+        except OSError:
+            pass
+        _log(f"[merge] {cust} meter 从 {prev_path.relative_to(ARCHIVE_DIR)} 补齐")
 
 
 def _read_marker(path: Path):
@@ -159,10 +220,6 @@ def _write_marker(path: Path, day: str) -> None:
     _write_atomic(path, day + "\n")
 
 
-def _last_snapshot_date():
-    return _read_marker(SNAPSHOT_MARKER)
-
-
 def _last_sample_slot():
     return _read_marker(SAMPLE_MARKER)
 
@@ -174,14 +231,10 @@ def _latest_due_slot(now: datetime):
     return due[-1] if due else None
 
 
-def _has_snapshots() -> bool:
-    try:
-        return next(SNAPSHOT_DIR.glob("snapshot_*.json"), None) is not None
-    except OSError:
-        return False
-
-
-_attempt_at = {"sample": 0.0, "snapshot": 0.0}
+_attempt_at = {"sample": 0.0}
+RUN_LOCK = threading.Lock()
+MANUAL_MIN_SECONDS = 10
+_manual_at = 0.0
 
 
 def _throttled(kind: str) -> bool:
@@ -205,21 +258,16 @@ def _maybe_sample(now: datetime) -> bool:
         return False
     slot_dir = ARCHIVE_DIR / now.strftime("%Y-%m-%d") / slot.replace(":", "")
     _log(f"到达采样点 {slot}, 抓取并存档到 {slot_dir}")
-    if _run_sample(slot_dir):
+    if not RUN_LOCK.acquire(blocking=False):
+        _log("已有抓取任务在运行, 本轮跳过")
+        return False
+    try:
+        ok = _run_sample(slot_dir)
+        _merge_meter_from_previous(slot_dir)
+    finally:
+        RUN_LOCK.release()
+    if ok:
         _write_marker(SAMPLE_MARKER, key)
-        return True
-    return False
-
-
-def _maybe_snapshot(now: datetime) -> bool:
-    today = now.strftime("%Y-%m-%d")
-    if now.strftime("%H:%M") < SNAPSHOT_TIME or _last_snapshot_date() == today:
-        return False
-    if _throttled("snapshot"):
-        return False
-    _log(f"到达快照时间 {SNAPSHOT_TIME}, 生成完整快照")
-    if _run_snapshot():
-        _write_marker(SNAPSHOT_MARKER, today)
         return True
     return False
 
@@ -227,28 +275,17 @@ def _maybe_snapshot(now: datetime) -> bool:
 def scheduler_loop(stop_event: threading.Event) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    _log(f"调度启动: 每日采样点={','.join(SAMPLE_TIMES)} "
-         f"快照时间={SNAPSHOT_TIME} 存档目录={ARCHIVE_DIR}")
+    _log(f"调度启动: 每日采样点={','.join(SAMPLE_TIMES)} 存档目录={ARCHIVE_DIR}")
 
     _touch_heartbeat(force=True)
     _maybe_sample(datetime.now(TZ))   # 已过今天的采样点才补采, marker 防重复
-
-    if not _has_snapshots():
-        _log("尚无快照, 启动补采一次")
-        if _run_snapshot():
-            now = datetime.now(TZ)
-            if now.strftime("%H:%M") >= SNAPSHOT_TIME:
-                # 已过快照时间, 这次补采就当今天的快照, 防止循环立刻重拍
-                _write_marker(SNAPSHOT_MARKER, now.strftime("%Y-%m-%d"))
     _touch_heartbeat(force=True)
 
     while not stop_event.is_set():
         if stop_event.wait(TICK_SECONDS):
             break
         _touch_heartbeat()
-        now = datetime.now(TZ)
-        _maybe_sample(now)
-        _maybe_snapshot(now)
+        _maybe_sample(datetime.now(TZ))
 
 
 # ---------------- API ----------------
@@ -279,20 +316,31 @@ def _cust_code_arg():
     return code if CUST_RE.match(code) else None
 
 
-def _snapshot_files() -> list:
+def _archive_files() -> list:
+    """[(path, date, slot, cust)]，按 (date, slot) 升序。"""
+    out = []
     try:
-        files = [p for p in SNAPSHOT_DIR.glob("snapshot_*.json") if SNAP_RE.match(p.name)]
+        for date_dir in ARCHIVE_DIR.iterdir():
+            if not date_dir.is_dir() or not DATE_DIR_RE.match(date_dir.name):
+                continue
+            for slot_dir in date_dir.iterdir():
+                if not slot_dir.is_dir() or not SLOT_DIR_RE.match(slot_dir.name):
+                    continue
+                for path in slot_dir.glob("*.json"):
+                    m = ARCHIVE_RE.match(path.name)
+                    if not m:
+                        continue
+                    out.append((path, date_dir.name, slot_dir.name, m.group(1)))
     except OSError:
-        files = []
-    files.sort(key=lambda p: p.name)
-    return files
+        out = []
+    out.sort(key=lambda x: (x[1], x[2], x[3]))
+    return out
 
 
 def _latest_snapshot_path(cust_code: str):
     latest = None
-    for path in _snapshot_files():
-        m = SNAP_RE.match(path.name)
-        if m and m.group(1) == cust_code:
+    for path, _date, _slot, cust in _archive_files():
+        if cust == cust_code:
             latest = path
     return latest
 
@@ -323,12 +371,7 @@ def _db_account_rows() -> dict:
 
 
 def _snapshot_codes() -> set:
-    codes = set()
-    for path in _snapshot_files():
-        m = SNAP_RE.match(path.name)
-        if m:
-            codes.add(m.group(1))
-    return codes
+    return {cust for _path, _date, _slot, cust in _archive_files()}
 
 
 @app.route("/healthz")
@@ -345,12 +388,12 @@ def healthz():
                 conn.close()
         except Exception:
             pass
-    files = _snapshot_files()
+    files = _archive_files()
     latest_at = None
     if files:
         try:
             latest_at = datetime.fromtimestamp(
-                files[-1].stat().st_mtime, TZ).isoformat(timespec="seconds")
+                files[-1][0].stat().st_mtime, TZ).isoformat(timespec="seconds")
         except OSError:
             latest_at = None
     heartbeat_age = None
@@ -388,11 +431,7 @@ def api_accounts():
             "latest_snapshot_at": None,
             "snapshot_file": None,
         }
-    for path in _snapshot_files():
-        m = SNAP_RE.match(path.name)
-        if not m:
-            continue
-        code = m.group(1)
+    for path, date_str, slot_str, code in _archive_files():
         entry = accounts.setdefault(code, {
             "cust_code": code,
             "cust_name": None,
@@ -412,7 +451,7 @@ def api_accounts():
         entry["address"] = acct.get("address") or entry["address"]
         entry["org_code"] = acct.get("org_code") or entry["org_code"]
         entry["latest_snapshot_at"] = snap.get("generated_at") or entry["latest_snapshot_at"]
-        entry["snapshot_file"] = path.name
+        entry["snapshot_file"] = f"{date_str}/{slot_str}/{path.name}"
     return jsonify({
         "generated_at": _now_iso(),
         "accounts": [accounts[k] for k in sorted(accounts)],
@@ -460,7 +499,7 @@ def api_snapshot_latest():
     except (OSError, ValueError):
         return jsonify(error="snapshot_not_found"), 404
     return Response(body, mimetype="application/json",
-                    headers={"X-Snapshot-File": path.name})
+                    headers={"X-Snapshot-File": str(path.relative_to(ARCHIVE_DIR))})
 
 
 @app.route("/api/v1/summary")
@@ -493,7 +532,7 @@ def api_summary():
         "address": account.get("address"),
         "generated_at": _now_iso(),
         "snapshot_available": True,
-        "snapshot_file": path.name,
+        "snapshot_file": str(path.relative_to(ARCHIVE_DIR)),
         "snapshot_generated_at": snap.get("generated_at"),
         "account_balance_cny": balance.get("account_balance_cny"),
         "arrears_cny": balance.get("arrears_cny"),
@@ -517,6 +556,35 @@ def api_summary():
         "payment_month_cny": payments.get("current_month_total_cny"),
         "low_balance": (snap.get("analysis") or {}).get("low_balance"),
     })
+
+
+@app.route("/api/v1/sample", methods=["POST"])
+def api_sample():
+    """面板手动重抓: 立即跑一次采样, 成功后刷新面板读到的 archive。"""
+    denied = _authorize()
+    if denied:
+        return denied
+    global _manual_at
+    now_ts = time.time()
+    if now_ts - _manual_at < MANUAL_MIN_SECONDS:
+        return jsonify(error="too_frequent", message="手动抓取太频繁，请稍后再试"), 429
+    if not RUN_LOCK.acquire(blocking=False):
+        return jsonify(error="busy", message="已有抓取任务在运行，请稍后再试"), 409
+    try:
+        _manual_at = now_ts
+        now = datetime.now(TZ)
+        slot = now.strftime("%H%M")
+        slot_dir = ARCHIVE_DIR / now.strftime("%Y-%m-%d") / slot
+        ok, output = _run_manual_sample(slot_dir)
+        _merge_meter_from_previous(slot_dir)
+        if not ok:
+            return jsonify(ok=False, error="sample_failed", output=output), 502
+        due = _latest_due_slot(now)
+        if due:
+            _write_marker(SAMPLE_MARKER, f"{now.strftime('%Y-%m-%d')} {due}")
+        return jsonify(ok=True, slot=f"{now.strftime('%Y-%m-%d')}/{slot}", output=output)
+    finally:
+        RUN_LOCK.release()
 
 
 def _serve_api() -> None:
